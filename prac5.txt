@@ -1,0 +1,212 @@
+//prac5- wokwi
+/*
+  Practical Assignment 5: Sending Sensor Data to Firebase (Simplified)
+  
+  Reads from a DHT22 sensor and sends data to Firebase.
+*/
+
+// --- Library Includes ---
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <DHT.h>
+#include "Adafruit_Sensor.h"
+
+// --- Sensor Configuration ---
+#define DHTPIN 15
+#define DHTTYPE DHT22
+DHT dht(DHTPIN, DHTTYPE);
+
+// --- IMPORTANT: Firebase Configuration ---
+// Make sure to add "/sensor_readings.json" at the end of your URL
+const char* DATABASE_URL = "https://prac5-eab4f-default-rtdb.firebaseio.com/sensor_readings.json";
+
+// --- Wi-Fi Configuration (for Wokwi) ---
+const char* ssid = "Wokwi-GUEST";
+const char* password = "";
+
+void setup() {
+  Serial.begin(115200); // For serial monitor
+  dht.begin();          // Start sensor
+
+  // --- Connect to Wi-Fi ---
+  Serial.print("Connecting to WiFi");
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nConnected!");
+}
+
+void loop() {
+  // Wait 5 seconds between readings.
+  // For a real application, make this longer (e.g., 60000 for 1 minute)
+  delay(5000);
+
+  // --- 1. Read Sensor Data ---
+  float h = dht.readHumidity();
+  float t = dht.readTemperature();
+
+  // Check if read failed
+  if (isnan(h) || isnan(t)) {
+    Serial.println("Failed to read from DHT sensor!");
+    return; // Try again next loop
+  }
+
+  Serial.print("Temp: " + String(t) + "°C, ");
+  Serial.println("Humidity: " + String(h) + "%");
+
+  // --- 2. Prepare JSON Data ---
+  // Using millis() for a simple timestamp
+  String jsonPayload = "{\"temp\":" + String(t, 2) +
+                         ",\"humidity\":" + String(h, 2) +
+                         ",\"timestamp\":" + String(millis()) + "}";
+
+  // --- 3. Send Data to Firebase ---
+  HTTPClient http;
+
+  if (http.begin(DATABASE_URL)) { // Start connection
+    http.addHeader("Content-Type", "application/json");
+
+    // Send the POST request
+    int httpResponseCode = http.POST(jsonPayload);
+
+    if (httpResponseCode > 0) {
+      // Success
+      Serial.println("Data sent! Response code: " + String(httpResponseCode));
+      Serial.println(http.getString()); // Print Firebase response
+    } else {
+      // Failure
+      Serial.println("Error sending data. Code: " + String(httpResponseCode));
+    }
+    
+    http.end(); // IMPORTANT: Close connection
+  } else {
+    Serial.println("Failed to start HTTP client.");
+  }
+}
+// prac5
+ardiuno 1
+#include <SoftwareSerial.h>
+
+const int PIN_TMP36 = A0;
+SoftwareSerial Link(11, 10); // RX=D11 (unused), TX=D10
+
+float readTempC() {
+  int raw = analogRead(PIN_TMP36);
+  float volts = raw * (5.0 / 1023.0);
+  return (volts - 0.5) * 100.0;
+}
+
+void setup() {
+  Serial.begin(9600);     // USB debug
+  Link.begin(2400);       // LOWER BAUD for reliability
+  delay(300);
+}
+
+void loop() {
+  float tC = readTempC();
+  unsigned long ts = millis();
+
+  char tStr[16];
+  dtostrf(tC, 0, 1, tStr); // e.g., "24.7"
+
+  char json[64];
+  // Build JSON without %f (AVR printf doesn't support floats)
+  snprintf(json, sizeof(json), "{\"temp\":%s,\"ts\":%lu}", tStr, ts);
+
+  Link.println(json);     // newline-terminated
+  Serial.print("TX: ");
+  Serial.println(json);
+
+  delay(1000);
+}
+
+arduino2
+#include <SoftwareSerial.h>
+
+SoftwareSerial Link(11, 10);  // RX = D11, TX = D10 (TX unused)
+
+const int MAX_LEN = 80;
+char json[MAX_LEN];
+int indexPos = 0;
+bool inFrame = false;
+
+// LED pin setup
+const int LED_PIN = 3;   // anode → D3, cathode → resistor → GND
+
+void setup() {
+  Serial.begin(9600);
+  Link.begin(2400);        // must match Node A's baud rate
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+
+  Serial.println("Gateway ready. Waiting for JSON from Node A...");
+}
+
+bool parseJson(const char* json, float &temp, unsigned long &ts) {
+  const char* tkey = "\"temp\":";
+  const char* tskey = "\"ts\":";
+  const char* tpos = strstr(json, tkey);
+  const char* tspos = strstr(json, tskey);
+  if (!tpos || !tspos) return false;
+  tpos += strlen(tkey);
+  tspos += strlen(tskey);
+  temp = atof(tpos);
+  ts   = strtoul(tspos, NULL, 10);
+  return true;
+}
+
+void blinkLED() {
+  digitalWrite(LED_PIN, HIGH);
+  delay(150);               // LED on for 150 ms
+  digitalWrite(LED_PIN, LOW);
+}
+
+void loop() {
+  while (Link.available()) {
+    char c = Link.read();
+
+    // Detect start of frame
+    if (!inFrame) {
+      if (c == '{') {
+        inFrame = true;
+        indexPos = 0;
+        json[indexPos++] = c;
+      }
+      continue;
+    }
+
+    // Record data until closing brace
+    if (indexPos < MAX_LEN - 1) json[indexPos++] = c;
+
+    if (c == '}') {
+      json[indexPos] = '\0';
+      float temp = 0;
+      unsigned long ts = 0;
+
+      if (parseJson(json, temp, ts)) {
+        // Blink LED each time valid JSON is received
+        blinkLED();
+
+        // Simulate database insert
+        Serial.print("DB Insert: INSERT INTO readings (ts_ms, temp_c) VALUES (");
+        Serial.print(ts);
+        Serial.print(", ");
+        Serial.print(temp, 1);
+        Serial.println(");");
+      } else {
+        Serial.println("WARN: Invalid JSON payload.");
+      }
+      inFrame = false;
+    }
+  }
+}
+
+figma links
+1https://www.figma.com/design/XhT08vpbh0dEg9m3HzzFZb/prac1--Copy-?node-id=0-1&p=f&t=R4OGdk54cNguwuq0-0
+1https://www.figma.com/design/01vAHivgfBc0LfdOvAwLlj/canvas?node-id=0-1&p=f&t=tvXtXA3auk0C6SBJ-0
+2https://www.figma.com/design/ipjqmQjY0IXg4bVXUEG5x2/prac2---online-learning-app--Copy-?node-id=0-1&p=f&t=wDVA5hqqtS9QJ45v-0
+2https://www.figma.com/design/gQs6qz7bECXhOZZenBB4Bl/2-wireframing?node-id=1669-162202&p=f&t=jL3Bi1zqhfjbfEop-0
+3https://www.figma.com/design/ALmpngUGTKA7jbr1do2Aiw/My-4-Recipe-App?node-id=0-1&p=f&t=jL3Bi1zqhfjbfEop-0
+4https://www.figma.com/design/WV4cXkHKHFmSNAquEnf7UB/Fitness-App?node-id=0-1&p=f&t=iaogblgvJzPdp3PK-0
